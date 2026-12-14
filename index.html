@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bike Valet</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:22px/1.35 system-ui,sans-serif;background:#fff;color:#000}
+header{background:#000;color:#fff;display:flex;justify-content:space-between;align-items:center;padding:12px 20px;position:sticky;top:0;z-index:5}
+h1{margin:0;font-size:28px} h2{font-size:30px;margin:8px 0}
+main{max-width:1100px;margin:0 auto;padding:16px}
+button,input,textarea{font:inherit}
+button{min-height:64px;padding:0 28px;border:3px solid #000;border-radius:14px;background:#fff;color:#000;font-weight:700;cursor:pointer}
+button:active{transform:scale(.98)} button:disabled{opacity:.5}
+button.pri{background:#0035d0;border-color:#0035d0;color:#fff}
+button.ok{background:#006b2a;border-color:#006b2a;color:#fff}
+#nav button{min-height:48px;font-size:18px}
+label{display:block;font-weight:700;margin:16px 0 6px}
+input,textarea{width:100%;padding:14px;border:3px solid #000;border-radius:12px;background:#fff;color:#000}
+.req{color:#c00}
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:16px}
+.tile{border:3px solid #000;border-radius:14px;padding:12px 16px;font-weight:700}
+.tile b{display:block;font-size:52px;line-height:1.1}
+.tabs{display:flex;gap:10px;margin-bottom:16px}.tabs button{flex:1}
+.row{display:grid;grid-template-columns:130px 1fr 1fr 110px;gap:12px;align-items:center;width:100%;text-align:left;margin:10px 0;padding:12px 16px;min-height:84px}
+.row .t{font-size:46px;font-weight:900}
+@media(max-width:700px){.row{grid-template-columns:100px 1fr}}
+.big{font-size:140px;font-weight:900;text-align:center;letter-spacing:6px;border:6px solid #000;border-radius:20px;padding:10px;margin:20px 0;line-height:1.1}
+#modal{position:fixed;inset:0;background:rgba(0,0,0,.8);display:flex;align-items:center;justify-content:center;padding:16px;z-index:10;overflow:auto}
+#modal[hidden]{display:none}
+.card{background:#fff;border:4px solid #000;border-radius:20px;padding:24px;max-width:560px;width:100%}
+.card button{width:100%;margin-top:12px}
+.err{background:#b00000;color:#fff;padding:12px;border-radius:10px;margin-top:12px;font-weight:700}
+#print-ticket{display:none}
+@media print{body>*:not(#print-ticket){display:none!important}#print-ticket{display:block;text-align:center}#print-ticket .big{font-size:120px}}
+</style></head><body>
+<header><h1>🚲 Bike Valet</h1><div id="nav"></div></header>
+<main id="app"></main>
+<div id="modal" hidden></div>
+<div id="print-ticket"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+// ---- CONFIG: paste from Supabase > Project Settings > API ----
+const SUPABASE_URL = 'https://YOUR-PROJECT.supabase.co';
+const SUPABASE_ANON_KEY = 'YOUR-ANON-KEY';
+// --------------------------------------------------------------
+const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt = d => new Date(d).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'});
+const state = {tab:'parked', q:'', bikes:[], today:0, timer:null};
+
+async function route() {
+  clearInterval(state.timer);
+  const staff = location.hash === '#staff';
+  const {data} = await sb.auth.getSession();
+  const signedIn = !!data.session;
+  $('#nav').innerHTML = staff && signedIn ? '<button id="out">Sign out</button>' : '';
+  if (!staff) return riderView();
+  if (!signedIn) return loginView();
+  staffView();
+}
+
+/* ---------- shared check-in form ---------- */
+const formHTML = () => `<form id="f">
+<label>Rider name <span class="req">*</span></label><input id="n" required autocomplete="name">
+<label>Bike description <span class="req">*</span></label><input id="b" required placeholder="e.g. Red Trek mountain bike">
+<label>Mobile number (for text confirmation)</label><input id="p" type="tel" autocomplete="tel">
+<label>Email (for email confirmation)</label><input id="e" type="email" autocomplete="email">
+<label>Notes</label><textarea id="o" rows="2"></textarea>
+<button class="pri" style="width:100%;margin-top:20px;min-height:76px;font-size:26px">Check in bike</button>
+<div id="msg"></div></form>`;
+
+function bindForm(done) {
+  $('#f').onsubmit = async e => {
+    e.preventDefault();
+    const btn = e.target.querySelector('button'); btn.disabled = true;
+    const v = id => $(id).value.trim();
+    const {data, error} = await sb.rpc('check_in',
+      {p_name:v('#n'), p_phone:v('#p'), p_email:v('#e'), p_bike:v('#b'), p_notes:v('#o')});
+    if (error) { btn.disabled = false; $('#msg').innerHTML = '<div class="err">Could not check in. Please try again.</div>'; return; }
+    done({ticket:data, name:v('#n'), bike:v('#b'), contact:v('#p') || v('#e'), time:new Date()});
+  };
+}
+
+function fillPrint(t) {
+  $('#print-ticket').innerHTML = `<h1>🚲 Bike Valet</h1><div class="big">${esc(t.ticket)}</div>
+  <p>${esc(t.name)}<br>${esc(t.bike)}<br>${t.time.toLocaleString()}</p><p>Keep this ticket to collect your bike.</p>`;
+}
+
+/* ---------- rider view (QR code lands here) ---------- */
+function riderView() {
+  $('#app').innerHTML = '<h2>Check in your bike</h2>' + formHTML();
+  bindForm(t => {
+    fillPrint(t);
+    $('#app').innerHTML = `<h2>You're checked in!</h2><p>Keep this number to collect your bike.</p>
+    <div class="big">${esc(t.ticket)}</div>
+    <p><b>${esc(t.name)}</b> — ${esc(t.bike)}<br>${fmt(t.time)}</p>
+    ${t.contact ? '<p>A confirmation is on its way to you.</p>' : ''}
+    <button class="pri" id="pr">Print ticket</button> <button id="again">Check in another bike</button>`;
+    $('#pr').onclick = () => window.print();
+    $('#again').onclick = riderView;
+  });
+}
+
+/* ---------- staff ---------- */
+function loginView() {
+  $('#app').innerHTML = `<h2>Staff sign in</h2><form id="l"><label>Email</label><input id="le" type="email" required>
+  <label>Password</label><input id="lp" type="password" required>
+  <button class="pri" style="width:100%;margin-top:20px">Sign in</button><div id="msg"></div></form>`;
+  $('#l').onsubmit = async e => {
+    e.preventDefault();
+    const {error} = await sb.auth.signInWithPassword({email:$('#le').value, password:$('#lp').value});
+    if (error) $('#msg').innerHTML = '<div class="err">Sign-in failed.</div>'; else route();
+  };
+}
+
+function staffView() {
+  state.tab = 'parked'; state.q = '';
+  $('#app').innerHTML = `<div class="tiles">
+    <div class="tile"><b id="s1">–</b>Checked in today</div>
+    <div class="tile"><b id="s2">–</b>Currently parked</div></div>
+    <div class="tabs"><button id="t1">Parked bikes</button><button id="t2">Check in a bike</button></div>
+    <div id="pane"></div>`;
+  $('#t1').onclick = () => { state.tab = 'parked'; draw(); };
+  $('#t2').onclick = () => { state.tab = 'new'; draw(); };
+  load();
+  state.timer = setInterval(load, 15000);
+}
+
+async function load() {
+  const s = new Date(); s.setHours(0,0,0,0);
+  const {data, error} = await sb.from('bikes').select('*')
+    .or(`status.eq.parked,checked_in_at.gte.${s.toISOString()}`).order('checked_in_at');
+  if (error) return;
+  state.today = data.filter(b => new Date(b.checked_in_at) >= s).length;
+  state.bikes = data.filter(b => b.status === 'parked');
+  draw();
+}
+
+function draw() {
+  $('#s1').textContent = state.today;
+  $('#s2').textContent = state.bikes.length;
+  $('#t1').className = state.tab === 'parked' ? 'pri' : '';
+  $('#t2').className = state.tab === 'new' ? 'pri' : '';
+  if (state.tab === 'new') {
+    if (!$('#f')) { $('#pane').innerHTML = formHTML(); bindForm(t => { state.tab = 'parked'; ticketModal(t); load(); }); }
+    return;
+  }
+  if (!$('#q')) {
+    $('#pane').innerHTML = '<input id="q" type="search" placeholder="Search ticket number or rider name"><div id="list"></div>';
+    $('#q').value = state.q;
+    $('#q').oninput = e => { state.q = e.target.value; draw(); };
+    $('#list').onclick = e => {
+      const r = e.target.closest('.row'); if (!r) return;
+      confirmModal(state.bikes.find(b => b.id === r.dataset.id));
+    };
+  }
+  const q = state.q.trim().toLowerCase();
+  const rows = state.bikes.filter(b => !q || b.ticket.includes(q) || b.rider_name.toLowerCase().includes(q));
+  $('#list').innerHTML = rows.length
+    ? rows.map(b => `<button class="row" data-id="${b.id}"><span class="t">${esc(b.ticket)}</span>
+        <span>${esc(b.rider_name)}</span><span>${esc(b.bike_description)}</span><span>${fmt(b.checked_in_at)}</span></button>`).join('')
+    : '<p>No bikes found.</p>';
+}
+
+/* ---------- modals ---------- */
+const modal = html => { $('#modal').innerHTML = `<div class="card">${html}</div>`; $('#modal').hidden = false; };
+const closeModal = () => { $('#modal').hidden = true; };
+
+function confirmModal(b) {
+  if (!b) return;
+  modal(`<h2>Return this bike?</h2><div class="big" style="font-size:90px">${esc(b.ticket)}</div>
+    <p><b>${esc(b.rider_name)}</b><br>${esc(b.bike_description)}<br>In at ${fmt(b.checked_in_at)}
+    ${b.notes ? '<br>Notes: ' + esc(b.notes) : ''}</p>
+    <button class="ok" id="y">Confirm — bike returned</button><button id="c">Cancel</button>`);
+  $('#c').onclick = closeModal;
+  $('#y').onclick = async () => {
+    $('#y').disabled = true;
+    const {error} = await sb.from('bikes').update({status:'returned', returned_at:new Date().toISOString()})
+      .eq('id', b.id).eq('status', 'parked');
+    closeModal();
+    if (error) alert('Could not mark as returned. Please try again.');
+    load();
+  };
+}
+
+function ticketModal(t) {
+  fillPrint(t);
+  modal(`<h2>Checked in</h2><div class="big" style="font-size:100px">${esc(t.ticket)}</div>
+    <p><b>${esc(t.name)}</b><br>${esc(t.bike)}</p>
+    <button class="pri" id="pr">Print ticket</button><button id="c">Done</button>`);
+  $('#pr').onclick = () => window.print();
+  $('#c').onclick = closeModal;
+}
+
+$('#nav').onclick = async e => { if (e.target.id === 'out') { await sb.auth.signOut(); route(); } };
+addEventListener('hashchange', route);
+route();
+</script></body></html>
