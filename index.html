@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Bike Valet</title>
+<title>Bike Park Check-in</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font:22px/1.35 system-ui,sans-serif;background:#fff;color:#000}
@@ -29,11 +29,13 @@ input,textarea{width:100%;padding:14px;border:3px solid #000;border-radius:12px;
 #modal[hidden]{display:none}
 .card{background:#fff;border:4px solid #000;border-radius:20px;padding:24px;max-width:560px;width:100%}
 .card button{width:100%;margin-top:12px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:480px){.two{grid-template-columns:1fr}}
 .err{background:#b00000;color:#fff;padding:12px;border-radius:10px;margin-top:12px;font-weight:700}
 #print-ticket{display:none}
 @media print{body>*:not(#print-ticket){display:none!important}#print-ticket{display:block;text-align:center}#print-ticket .big{font-size:120px}}
 </style></head><body>
-<header><h1>🚲 Bike Valet</h1><div id="nav"></div></header>
+<header><h1>Bike Park Check-in</h1><div id="nav"></div></header>
 <main id="app"></main>
 <div id="modal" hidden></div>
 <div id="print-ticket"></div>
@@ -47,7 +49,7 @@ const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = d => new Date(d).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'});
-const state = {tab:'parked', q:'', bikes:[], today:0, timer:null};
+const state = {tab:'parked', q:'', bikes:[], today:0, timer:null, err:''};
 
 async function route() {
   clearInterval(state.timer);
@@ -62,10 +64,12 @@ async function route() {
 
 /* ---------- shared check-in form ---------- */
 const formHTML = () => `<form id="f">
-<label>Rider name <span class="req">*</span></label><input id="n" required autocomplete="name">
+<div class="two"><div><label>First name <span class="req">*</span></label><input id="fn" required autocomplete="given-name"></div>
+<div><label>Last name <span class="req">*</span></label><input id="ln" required autocomplete="family-name"></div></div>
 <label>Bike description <span class="req">*</span></label><input id="b" required placeholder="e.g. Red Trek mountain bike">
-<label>Mobile number (for text confirmation)</label><input id="p" type="tel" autocomplete="tel">
-<label>Email (for email confirmation)</label><input id="e" type="email" autocomplete="email">
+<p style="margin:20px 0 0;font-weight:700">We'll send your ticket number to you. Enter a mobile number, an email, or both <span class="req">*</span></p>
+<label>Mobile number (text message)</label><input id="p" type="tel" autocomplete="tel">
+<label>Email</label><input id="e" type="email" autocomplete="email">
 <label>Notes</label><textarea id="o" rows="2"></textarea>
 <button class="pri" style="width:100%;margin-top:20px;min-height:76px;font-size:26px">Check in bike</button>
 <div id="msg"></div></form>`;
@@ -75,27 +79,28 @@ function bindForm(done) {
     e.preventDefault();
     const btn = e.target.querySelector('button'); btn.disabled = true;
     const v = id => $(id).value.trim();
+    if (!v('#p') && !v('#e')) { btn.disabled = false; $('#msg').innerHTML = '<div class="err">Please enter a mobile number or an email so we can send your confirmation.</div>'; return; }
     const {data, error} = await sb.rpc('check_in',
-      {p_name:v('#n'), p_phone:v('#p'), p_email:v('#e'), p_bike:v('#b'), p_notes:v('#o')});
+      {p_first:v('#fn'), p_last:v('#ln'), p_phone:v('#p'), p_email:v('#e'), p_bike:v('#b'), p_notes:v('#o')});
     if (error) { btn.disabled = false; $('#msg').innerHTML = '<div class="err">Could not check in. Please try again.</div>'; return; }
-    done({ticket:data, name:v('#n'), bike:v('#b'), contact:v('#p') || v('#e'), time:new Date()});
+    done({ticket:data, name:v('#fn') + ' ' + v('#ln'), bike:v('#b'), contact:v('#p') || v('#e'), time:new Date()});
   };
 }
 
 function fillPrint(t) {
-  $('#print-ticket').innerHTML = `<h1>🚲 Bike Valet</h1><div class="big">${esc(t.ticket)}</div>
+  $('#print-ticket').innerHTML = `<h1>Bike Park Check-in</h1><div class="big">${esc(t.ticket)}</div>
   <p>${esc(t.name)}<br>${esc(t.bike)}<br>${t.time.toLocaleString()}</p><p>Keep this ticket to collect your bike.</p>`;
 }
 
 /* ---------- rider view (QR code lands here) ---------- */
 function riderView() {
-  $('#app').innerHTML = '<h2>Check in your bike</h2>' + formHTML();
+  $('#app').innerHTML = formHTML();
   bindForm(t => {
     fillPrint(t);
     $('#app').innerHTML = `<h2>You're checked in!</h2><p>Keep this number to collect your bike.</p>
     <div class="big">${esc(t.ticket)}</div>
     <p><b>${esc(t.name)}</b> — ${esc(t.bike)}<br>${fmt(t.time)}</p>
-    ${t.contact ? '<p>A confirmation is on its way to you.</p>' : ''}
+    <p>A confirmation is on its way to ${esc(t.contact)}.</p>
     <button class="pri" id="pr">Print ticket</button> <button id="again">Check in another bike</button>`;
     $('#pr').onclick = () => window.print();
     $('#again').onclick = riderView;
@@ -131,7 +136,8 @@ async function load() {
   const s = new Date(); s.setHours(0,0,0,0);
   const {data, error} = await sb.from('bikes').select('*')
     .or(`status.eq.parked,checked_in_at.gte.${s.toISOString()}`).order('checked_in_at');
-  if (error) return;
+  if (error) { state.err = error.message; draw(); return; }
+  state.err = '';
   state.today = data.filter(b => new Date(b.checked_in_at) >= s).length;
   state.bikes = data.filter(b => b.status === 'parked');
   draw();
@@ -157,10 +163,10 @@ function draw() {
   }
   const q = state.q.trim().toLowerCase();
   const rows = state.bikes.filter(b => !q || b.ticket.includes(q) || b.rider_name.toLowerCase().includes(q));
-  $('#list').innerHTML = rows.length
+  $('#list').innerHTML = (state.err ? '<div class="err">Could not load bikes: ' + esc(state.err) + '</div>' : '') + (rows.length
     ? rows.map(b => `<button class="row" data-id="${b.id}"><span class="t">${esc(b.ticket)}</span>
         <span>${esc(b.rider_name)}</span><span>${esc(b.bike_description)}</span><span>${fmt(b.checked_in_at)}</span></button>`).join('')
-    : '<p>No bikes found.</p>';
+    : '<p>No bikes found.</p>');
 }
 
 /* ---------- modals ---------- */
