@@ -35,7 +35,7 @@ input,textarea{width:100%;padding:14px;border:3px solid #000;border-radius:12px;
 #print-ticket{display:none}
 @media print{body>*:not(#print-ticket){display:none!important}#print-ticket{display:block;text-align:center}#print-ticket .big{font-size:120px}}
 </style></head><body>
-<header><h1>Bike Park Check-in</h1><div id="nav"></div></header>
+<header><h1 id="title">Bike Park Check-in</h1><div id="nav"></div></header>
 <main id="app"></main>
 <div id="modal" hidden></div>
 <div id="print-ticket"></div>
@@ -53,7 +53,9 @@ const state = {tab:'parked', q:'', bikes:[], today:0, timer:null, err:''};
 
 async function route() {
   clearInterval(state.timer);
-  const staff = location.hash === '#staff';
+  const staff = ['#admin', '#staff'].includes(location.hash);
+  const title = staff ? 'Bike Park Check-in Admin' : 'Bike Park Check-in';
+  $('#title').textContent = title; document.title = title;
   const {data} = await sb.auth.getSession();
   const signedIn = !!data.session;
   $('#nav').innerHTML = staff && signedIn ? '<button id="out">Sign out</button>' : '';
@@ -109,7 +111,7 @@ function riderView() {
 
 /* ---------- staff ---------- */
 function loginView() {
-  $('#app').innerHTML = `<h2>Staff sign in</h2><form id="l"><label>Email</label><input id="le" type="email" required>
+  $('#app').innerHTML = `<h2>Admin sign in</h2><form id="l"><label>Email</label><input id="le" type="email" required>
   <label>Password</label><input id="lp" type="password" required>
   <button class="pri" style="width:100%;margin-top:20px">Sign in</button><div id="msg"></div></form>`;
   $('#l').onsubmit = async e => {
